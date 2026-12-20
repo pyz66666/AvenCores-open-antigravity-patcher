@@ -70,6 +70,46 @@ class Gate:
         return [self.resolve(data)]
 
 
+class _FixedPatch:
+    """Concrete fix for one ComputedGate match: fix bytes + original bytes."""
+
+    def __init__(self, fix, orig, desc):
+        self.fix = fix
+        self.orig = orig
+        self.desc = desc
+
+
+class ComputedGate(Gate):
+    """Gate whose fix bytes depend on the matched bytes.
+
+    Used by the arm64 CLI handleAuthResult check: the tbz/tbnz branch target
+    differs from build to build, so the fix re-encodes the branch as `b` with
+    the same target (displacement taken from the matched instruction)."""
+
+    def __init__(self, sig, patched, fix_fn, fix_len, offset=0, desc=""):
+        super().__init__(sig, patched, b"", offset=offset, desc=desc)
+        self.fix_fn = fix_fn
+        self.fix_len = fix_len
+
+    def resolve_all(self, data):
+        patched_offsets = [m.start() + self.offset for m in self.patched.finditer(data)]
+        if patched_offsets:
+            return [("patched", patched_offsets, self)]
+        matches = []
+        for m in self.sig.finditer(data):
+            off = m.start() + self.offset
+            fix = self.fix_fn(m)
+            if len(fix) != self.fix_len:
+                raise LookupError("computed gate produced wrong fix length")
+            orig = bytes(data[off:off + len(fix)])
+            if len(orig) != len(fix):
+                raise LookupError("gate match is out of bounds")
+            matches.append(("unpatched", [off], _FixedPatch(fix, orig, self.desc)))
+        if not matches:
+            raise LookupError("gate signature not found (unsupported version?)")
+        return matches
+
+
 class MultiGate:
     """One logical gate whose machine code differs per CPU arch and per build
     (the CLI eligibility check compiles to distinct instructions on amd64 vs
@@ -90,7 +130,7 @@ class MultiGate:
         err = None
         for g in self.gates:
             try:
-                matches.append(g.resolve(data))
+                matches.extend(g.resolve_all(data))
             except LookupError as e:
                 err = e
         if not matches:
@@ -170,18 +210,32 @@ CLI_GATE_ARM64_W4 = Gate(
     offset=4,
     desc="eligibility screen off (arm64, w4)",
 )
-# arm64 (CLI 1.2.7+, инлайн-проверка в функции экрана) — главный гейт экрана,
-# без него экран "Eligibility check failed:" выживает даже с пропатченным w4:
+# arm64 (CLI 1.2.7+): проверка результата авторизации в handleAuthResult:
 #   cbnz x1,? ; cbz x0,eligible ; ldrb w2,[x0,#8] ; tbnz w2,#0,eligible
-#   bl check_helper ...
-# mov w2,#1 заставляет tbnz сразу уходить в eligible, не вызывая хелпер.
-# Сигнатура строгая: ровно одно вхождение в linux/mac/windows arm64 1.2.7.
-CLI_GATE_ARM64_W2 = Gate(
+#   bl IneligibilityFromResult ...
+# Нужно не только уйти в eligible, но и выставить hasValidAuth=true: иначе
+# запрос уходит с has_valid_auth=false и сервер отвечает
+# "User location is not supported for the API use". Фикс (12 байт):
+#   mov w2,#1 ; strb w2,[x0,#8] ; b <eligible>
+# Цель ветвления tbnz у разных сборок разная, поэтому фикс вычисляется из
+# immediate исходной tbnz (ComputedGate), а не задан константой.
+def _arm64_w2_fix(m):
+    tbz = int.from_bytes(m.group(0)[12:16], "little")
+    imm14 = (tbz >> 5) & 0x3FFF
+    if imm14 & 0x2000:
+        imm14 -= 0x4000
+    # b стоит вместо bl — на 4 байта позже tbnz, поэтому -1 инструкция
+    b = 0x14000000 | ((imm14 - 1) & 0x3FFFFFF)
+    return b"\x22\x00\x80\x52" + b"\x02\x20\x00\x39" + b.to_bytes(4, "little")
+
+
+CLI_GATE_ARM64_W2 = ComputedGate(
     rb"[\x01\x21\x41\x61\x81\xa1\xc1\xe1]..\xb5[\x00\x20\x40\x60\x80\xa0\xc0\xe0]..\xb4"
     rb"\x02\x20\x40\x39[\x02\x22\x42\x62\x82\xa2\xc2\xe2].[\x00-\x07]\x37...[\x94-\x97]",
     rb"[\x01\x21\x41\x61\x81\xa1\xc1\xe1]..\xb5[\x00\x20\x40\x60\x80\xa0\xc0\xe0]..\xb4"
-    rb"\x22\x00\x80\x52[\x02\x22\x42\x62\x82\xa2\xc2\xe2].[\x00-\x07]\x37...[\x94-\x97]",
-    b"\x22\x00\x80\x52",
+    rb"\x22\x00\x80\x52\x02\x20\x00\x39...[\x14-\x17]",
+    _arm64_w2_fix,
+    12,
     offset=8,
     desc="eligibility screen off (arm64, w2)",
 )
@@ -386,6 +440,10 @@ def do_patch_agy(path):
                     patches = []
                     for gate_obj, _ in ALL_GATES:
                         for _kind, offsets, g in gate_obj.resolve_all(d):
+                            if not g.fix:
+                                # computed gate: its fix depends on the matched
+                                # bytes and the gate is already patched — skip it
+                                continue
                             for off in offsets:
                                 patches.append((off, g))
         except OSError as e:

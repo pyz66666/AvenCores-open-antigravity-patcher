@@ -43,10 +43,16 @@ python -m unittest discover -s test-agy -v
   false positive — так уже было, не возвращать.
 - Известные гейты (см. `source/patcher/agy/patcher.py`):
   - `CLI_GATE_X64` — `test rax,rax; je; cmp [rax+8],0; jne; call`, фикс `48 85 c0 90`.
+  - `CLI_GATE_X64_NOP` — CLI 1.5.x: то же, но между `cmp` и `jne` выравнивающий
+    `nop dword [rax]` (`0f 1f 40 00`), фикс тот же.
+  - `CLI_GATE_X64_RCX` — CLI 1.5.x: `test rcx,rcx; je; cmp byte[rcx+8],0; jne`,
+    фикс `mov byte[rcx+8],1` (`c6 41 08 01`), патчатся все вхождения.
   - `CLI_GATE_ARM64` — старые билды: `cbnz x1; cbz x0; ldrb w1,[x0,#8]; tbnz w1,#0`
     + хвост `bl` + spills (два варианта хвоста через `(?:...|...)`), фикс `21 00 80 52`.
-  - `CLI_GATE_ARM64_W2` — CLI 1.2.7+, **главный гейт экрана** (инлайн в функции
-    экрана): `cbnz x1; cbz x0; ldrb w2,[x0,#8]; tbnz w2,#0; bl`, фикс `22 00 80 52`.
+  - `CLI_GATE_ARM64_W2` — CLI 1.2.7+ / 1.6.1, **главный гейт экрана** (инлайн в функции
+    экрана): `cbnz x1; cbz x0; ldrb w2,[x0,#8]; tbnz w2,#0; bl`. Это `ComputedGate`:
+    фикс 12 байт `mov w2,#1 ; strb w2,[x0,#8] ; b eligible`, цель `b` вычисляется из
+    immediate исходной `tbnz` (у разных сборок она разная).
   - `CLI_GATE_ARM64_W4` — CLI 1.2.7+, проверка внутри хелпера: `cbz x0; ldrb w4,...`
     + `ldp x4,x5,[x0,#0x48]`, фикс `24 00 80 52`.
 

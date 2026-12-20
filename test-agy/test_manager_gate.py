@@ -39,7 +39,32 @@ def _short_block():
     )
 
 
+def _arm64_w4x3_block(ldp_stack):
+    return (
+        b"\x64\x20\x40\x39"              # ldrb w4,[x3,#8]
+        b"\xa4\x01\x00\x36"              # tbz  w4,#0,skip
+        + ldp_stack                       # ldp  x4,x5,[sp,#disp]
+        + b"\x64\x14\x06\xa9"            # stp  x4,x5,[x3,#0x60]
+    )
+
+
 class ManagerGateTests(unittest.TestCase):
+    def test_arm64_w4x3_form_detected_and_patched(self):
+        # ldp x4,x5,[sp,#0x98] (app 2.42.0) и [sp,#0xa8] (CLI 1.6.1)
+        for ldp in (b"\xe4\x97\x49\xa9", b"\xe4\x97\x4a\xa9"):
+            with self.subTest(ldp=ldp.hex()):
+                data = bytearray(b"\xcc" * 64 + _arm64_w4x3_block(ldp) + b"\xcc" * 64)
+                kind, off, gate = mgr.MANAGER_GATE.resolve(data)
+                self.assertEqual(kind, "unpatched")
+                self.assertEqual(gate.desc, "hasValidAuth=true (arm64, w4/x3)")
+                self.assertEqual(data[off:off + 8], b"\x64\x20\x40\x39\xa4\x01\x00\x36")
+
+                patched = apply_patches_to_data(bytearray(data), [(off, gate)])
+                self.assertEqual(patched[off:off + 8],
+                                 b"\x24\x00\x80\x52\x64\x20\x00\x39")
+                self.assertEqual(len(patched), len(data))
+                self.assertEqual(mgr.MANAGER_GATE.resolve(patched)[0], "patched")
+
     def test_disp32_form_detected_and_patched(self):
         for disp in (0x90, 0x88):
             with self.subTest(disp=hex(disp)):

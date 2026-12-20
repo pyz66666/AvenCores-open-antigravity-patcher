@@ -133,8 +133,22 @@ MANAGER_GATE_ARM64 = Gate(
     desc="hasValidAuth=true (arm64)",
 )
 
+# arm64 (Antigravity 2.42.0): та же проверка в authclient.(*PersonalAuthValidator).Validate
+# компилируется с флагом в w4 и базой x3:
+#   ldrb w4,[x3,#8] ; tbz w4,#0,skip ; ldp x4,x5,[sp,#disp] ; stp x4,x5,[x3,#0x60]
+# Смещение стека различается между сборками (0x98 в app 2.42.0, 0xa8 в CLI 1.6.1),
+# поэтому оно wildcard, а остальные инструкции остаются строгими.
+_ARM64_TBZ_W4_BIT0 = rb"[\x04\x24\x44\x64\x84\xa4\xc4\xe4]..\x36"
+MANAGER_GATE_ARM64_W4X3 = Gate(
+    rb"\x64\x20\x40\x39" + _ARM64_TBZ_W4_BIT0 + rb"\xe4..\xa9\x64\x14\x06\xa9",
+    rb"\x24\x00\x80\x52\x64\x20\x00\x39\xe4..\xa9\x64\x14\x06\xa9",
+    b"\x24\x00\x80\x52\x64\x20\x00\x39",
+    offset=0,
+    desc="hasValidAuth=true (arm64, w4/x3)",
+)
+
 MANAGER_GATE = MultiGate(MANAGER_GATE_X64, MANAGER_GATE_X64_DISP32, MANAGER_GATE_ARM64,
-                         desc="hasValidAuth=true")
+                         MANAGER_GATE_ARM64_W4X3, desc="hasValidAuth=true")
 
 
 from patcher.manager.discovery import find_asar_relative_to_manager, read_package_json_from_asar
