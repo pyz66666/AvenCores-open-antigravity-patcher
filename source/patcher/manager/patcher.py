@@ -102,6 +102,23 @@ MANAGER_GATE_X64 = Gate(
     desc="hasValidAuth=true (x64)",
 )
 
+# x64, Antigravity 2.40+/2.41 (Go 1.28-dev): та же проверка hasValidAuth в
+# authclient.(*PersonalAuthValidator).Validate теперь сохраняет токен через
+# disp32-слот стека вместо короткой формы [rsp+disp8]:
+#   cmp  byte ptr [rax+8], 0        ; 80 78 08 00   <- HasValidAuth
+#   je   short ...                  ; 74 xx
+#   mov  rdx, qword ptr [rsp+disp32]; 48 8b 94 24 xx xx xx xx
+#   mov  qword ptr [rax+0x60], rdx  ; 48 89 50 60
+# Смещение стека зависит от сборки (0x90 в первых 2.40, 0x88 в 2.41.1),
+# поэтому оно wildcard, а остальной блок остаётся строгим.
+MANAGER_GATE_X64_DISP32 = Gate(
+    rb"\x80\x78\x08\x00\x74.\x48\x8b\x94\x24....\x48\x89\x50\x60",
+    rb"\xc6\x40\x08\x01\x90\x90\x48\x8b\x94\x24....\x48\x89\x50\x60",
+    b"\xc6\x40\x08\x01\x90\x90",
+    offset=0,
+    desc="hasValidAuth=true (x64, disp32)",
+)
+
 # arm64: force hasValidAuth and remove the token-attachment branch.
 #   ldrb w3,[x0,#8] ; tbz w3,#0,skip  ->  mov w3,#1 ; strb w3,[x0,#8]
 # The branch displacement spans the low byte, so accept every encoding that keeps
@@ -116,7 +133,8 @@ MANAGER_GATE_ARM64 = Gate(
     desc="hasValidAuth=true (arm64)",
 )
 
-MANAGER_GATE = MultiGate(MANAGER_GATE_X64, MANAGER_GATE_ARM64, desc="hasValidAuth=true")
+MANAGER_GATE = MultiGate(MANAGER_GATE_X64, MANAGER_GATE_X64_DISP32, MANAGER_GATE_ARM64,
+                         desc="hasValidAuth=true")
 
 
 from patcher.manager.discovery import find_asar_relative_to_manager, read_package_json_from_asar

@@ -112,6 +112,29 @@ CLI_GATE_X64 = Gate(
     offset=9,
     desc="eligibility screen off (x64)",
 )
+# x64 (CLI 1.5.x): Go 1.28 вставляет выравнивающий nop между cmp и jne в
+# backend.IneligibilityFromResult:
+#   test rax,rax ; je skip ; cmp byte[rax+8],0 ; nop dword[rax] ; jne skip
+CLI_GATE_X64_NOP = Gate(
+    rb"\x48\x85\xc0\x0f\x84....\x80\x78\x08\x00\x0f\x1f\x40\x00\x0f\x85....",
+    rb"\x48\x85\xc0\x0f\x84....\x48\x85\xc0\x90\x0f\x1f\x40\x00\x0f\x85....",
+    b"\x48\x85\xc0\x90",
+    offset=9,
+    desc="eligibility screen off (x64, nop)",
+)
+# x64 (CLI 1.5.x): проверка результата авторизации в
+# backend.(*ServerBackend).handleAuthResult и checkConsumerPlanEligibility:
+#   test rcx,rcx ; je skip ; cmp byte[rcx+8],0 ; jne skip ; call ...
+# Заменяем cmp на mov byte[rcx+8],1: ZF остаётся от test rcx,rcx (rcx != 0),
+# jne уходит в ветку eligible, а hasValidAuth сразу становится true.
+# Сигнатура может встречаться дважды — патчатся все вхождения.
+CLI_GATE_X64_RCX = Gate(
+    rb"\x48\x85\xc9\x0f\x84....\x80\x79\x08\x00\x0f\x85....",
+    rb"\x48\x85\xc9\x0f\x84....\xc6\x41\x08\x01\x0f\x85....",
+    b"\xc6\x41\x08\x01",
+    offset=9,
+    desc="eligibility screen off (x64, rcx)",
+)
 # arm64:
 #   cbnz x1,error ; cbz x0,eligible ; ldrb w1,[x0,#8] ; tbnz w1,#0,eligible
 #   bl failure_builder + spills.
@@ -165,6 +188,8 @@ CLI_GATE_ARM64_W2 = Gate(
 
 CLI_GATE = MultiGate(
     CLI_GATE_X64,
+    CLI_GATE_X64_NOP,
+    CLI_GATE_X64_RCX,
     CLI_GATE_ARM64,
     CLI_GATE_ARM64_W2,
     CLI_GATE_ARM64_W4,

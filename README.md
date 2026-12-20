@@ -470,7 +470,7 @@ Signature=adhoc
 Antigravity Manager (`language_server` или `language_server.exe`) — бэкенд-служба, запускаемая внутри Antigravity 2.0. По умолчанию она требует валидную проверку авторизации и лицензии на стороне Google.
 
 Патчер вносит изменения непосредственно в скомпилированный бинарный файл `language_server` по байтовой сигнатуре для двух архитектур через класс `MultiGate`:
-- **x86-64** (Intel Mac / Windows / Linux x64): Находит и заменяет проверку `cmp byte ptr [rax + 8], 0` на `mov byte ptr [rax + 8], 1` с последующими `nop` (`\xc6\x40\x08\x01\x90\x90`).
+- **x86-64** (Intel Mac / Windows / Linux x64): Находит и заменяет проверку `cmp byte ptr [rax + 8], 0` на `mov byte ptr [rax + 8], 1` с последующими `nop` (`\xc6\x40\x08\x01\x90\x90`). В сборках Antigravity 2.40+/2.41 (Go 1.28-dev) та же проверка в `authclient.(*PersonalAuthValidator).Validate` компилируется с загрузкой токена из стека по disp32-смещению (`48 8b 94 24 xx xx xx xx`), поэтому есть отдельный x64-вариант `MANAGER_GATE_X64_DISP32`: смещение стека wildcard'ится (0x90 в 2.40, 0x88 в 2.41.1), фикс тот же.
 - **ARM64** (Linux arm64 / Apple Silicon macOS): Находит и заменяет последовательность `ldrb w3, [x0, #8] ; tbz w3, #0, skip` (с учётом одной или двух инструкций подготовки) на `mov w3, #1 ; strb w3, [x0, #8]` (`\x23\x00\x80\x52\x03\x20\x00\x39`).
 
 В результате возвращаемое значение `hasValidAuth` всегда принудительно выставляется в `true`, снимая блокировку.
@@ -495,6 +495,14 @@ Antigravity CLI — отдельный Go-бинарь (`agy.exe` на Windows, 
    call failure_builder       ; e8 xx xx xx xx      <-- BAD: построение ошибки
    ```
 2. Патчер заменяет `cmp byte ptr [rax+8], 0` на `test rax,rax` + `NOP` (`48 85 c0 90`). Так как `rax` здесь гарантированно не равен нулю, переход `jne` всегда уводит выполнение в ветку «eligible».
+3. В сборках CLI 1.5.26+/1.5.32 Go 1.28-dev проверка перекомпилирована: в `backend.IneligibilityFromResult` между `cmp` и `jne` появился выравнивающий `nop dword [rax]` (`0f 1f 40 00`) — это гейт `eligibility screen off (x64, nop)`; кроме того, в `backend.(*ServerBackend).handleAuthResult` и `checkConsumerPlanEligibility` проверка результата авторизации компилируется через `rcx`:
+   ```asm
+   test rcx, rcx              ; 48 85 c9
+   je   eligible              ; 0f 84 xx xx xx xx
+   cmp  byte ptr [rcx+8], 0  ; 80 79 08 00
+   jne  eligible              ; 0f 85 xx xx xx xx
+   ```
+   Гейт `eligibility screen off (x64, rcx)` заменяет `cmp` на `mov byte ptr [rcx+8], 1` (`c6 41 08 01`): ZF остаётся от `test rcx, rcx`, `jne` уводит в eligible, а `hasValidAuth` сразу становится `true`. В 1.5.32 сигнатура встречается дважды (оба сайта патчатся); без неё `agy -p` по-прежнему падает с `Eligibility check failed:` даже после патча `IneligibilityFromResult`.
 
 ##### ARM64
 1. В актуальных нативных arm64-сборках внешняя проверка перед построением ошибки выглядит как:
