@@ -49,7 +49,7 @@ python -m unittest discover -s test-agy -v
     фикс `mov byte[rcx+8],1` (`c6 41 08 01`), патчатся все вхождения.
   - `CLI_GATE_ARM64` — старые билды: `cbnz x1; cbz x0; ldrb w1,[x0,#8]; tbnz w1,#0`
     + хвост `bl` + spills (два варианта хвоста через `(?:...|...)`), фикс `21 00 80 52`.
-  - `CLI_GATE_ARM64_W2` — CLI 1.2.7+ / 1.6.1, **главный гейт экрана** (инлайн в функции
+  - `CLI_GATE_ARM64_W2` — CLI 1.2.7+ / 1.6.1–1.6.3, **главный гейт экрана** (инлайн в функции
     экрана): `cbnz x1; cbz x0; ldrb w2,[x0,#8]; tbnz w2,#0; bl`. Это `ComputedGate`:
     фикс 12 байт `mov w2,#1 ; strb w2,[x0,#8] ; b eligible`, цель `b` вычисляется из
     immediate исходной `tbnz` (у разных сборок она разная).
